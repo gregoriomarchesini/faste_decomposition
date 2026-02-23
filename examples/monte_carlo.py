@@ -12,58 +12,9 @@ import tqdm as tqdm
 repo_path = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.append(repo_path)
 
-from src.graphs import Task
+from src.graphs import Task, create_connected_communication_graph, create_task_graph
 from src.solver import solve_task_decomposition
 
-# --------------------------------------------------------
-# Random connected communication graph (Erdős–Rényi)
-# --------------------------------------------------------
-def create_connected_communication_graph(num_agents: int, p: float):
-    """
-    Create a connected undirected communication graph.
-    """
-    while True:
-        G = nx.erdos_renyi_graph(n=num_agents, p=p)
-        if nx.is_connected(G):
-            return G
-
-# --------------------------------------------------------
-# Random task graph (max 1 task per edge)
-# --------------------------------------------------------
-def create_random_task_graph(num_agents: int, num_tasks: int, dimension=2):
-    """
-    Create a random undirected task graph.
-    Ensures all nodes exist.
-    """
-    G = nx.Graph()
-    # Ensure all nodes exist
-    G.add_nodes_from(range(num_agents))
-
-    added_edges = set()
-    while len(added_edges) < num_tasks:
-        i = random.randint(0, num_agents - 1)
-        j = random.randint(0, num_agents - 1)
-        if i == j:  # optionally allow self-edges
-            pass
-
-        if (i, j) in added_edges or (j, i) in added_edges:
-            continue
-
-        rel_position = np.random.uniform(-2, 2, size=dimension).tolist()
-
-        task = Task(
-            timespan=[0, 10],
-            edges=[i, j],
-            rel_position=rel_position,
-            size=np.random.uniform(0.1, 1.0),
-            period_num=1,
-            operator="always"
-        )
-
-        G.add_edge(i, j, task=task)
-        added_edges.add((i, j))
-
-    return G
 
 # --------------------------------------------------------
 # Random agent positions
@@ -74,82 +25,180 @@ def create_random_positions(num_agents):
 # --------------------------------------------------------
 # Monte-Carlo Benchmark
 # --------------------------------------------------------
+import pandas as pd
+import tqdm
+import numpy as np
+
 def run_experiment():
+    # --- Configuration ---
+    trials_per_level = 20
+    num_agents_list  = [10, 30, 50]
+    p_task_list      = np.linspace(0.1, 0.9, 3)
+    p_comm_list      = np.linspace(0.1, 0.9, 3)
+    p_incon_list     = np.linspace(0.1, 0.5, 3)
+    comm_range       = 1.0
 
-    num_agents = 30
-    task_levels = [5, 10, 15, 20]  # Different numbers of tasks to test
-    trials_per_level = 10
-    connectivity_levels = np.linspace(0.1, 0.9, 5)
+    # We use a list of dicts for O(1) appending, then convert to DataFrame
+    all_results = []
 
-    results = {}  # Store results for each task level
+    # Calculate total iterations for a single global progress bar if desired
+    total_iters = len(num_agents_list) * len(p_comm_list) * len(p_task_list) * len(p_incon_list) * trials_per_level
+    pbar = tqdm.tqdm(total=total_iters, desc="Total Progress")
+
+    for N in num_agents_list:
+        for p_comm in p_comm_list:
+            # 1. Create the communication graph once per comm-level trial 
+            # (or inside trials if you want a new seed every time)
+            
+            for p_task in p_task_list:
+                for p_inc in p_incon_list:
+                    for trial in range(trials_per_level):
+                        
+                        # --- Graph Generation ---
+                        G_comm = create_connected_communication_graph(N, p_comm)
+                        
+                        # Use the refined function from our previous discussion
+                        G_task = create_task_graph(
+                            G_comm, 
+                            p_task=p_task, 
+                            p_inconsistent=p_inc, 
+                            communication_radius=comm_range
+                        )
+
+                        agents_position = create_random_positions(N)
+
+                        # --- Simulation ---
+                        status, new_tasks, clock_time = solve_task_decomposition(
+                            task_graph=G_task,
+                            communication_graph=G_comm,
+                            communication_range=5.0, # Note: check if this should be comm_range
+                            agents_position=agents_position,
+                            systems={}
+                        )
+
+                        # --- Data Storage ---
+                        all_results.append({
+                            "num_agents": N,
+                            "p_comm": p_comm,
+                            "p_task": p_task,
+                            "p_incon": p_inc,
+                            "trial": trial,
+                            "execution_time": clock_time,
+                            "status": status
+                        })
+                        pbar.update(1)
+
+    pbar.close()
     
-    for num_tasks in task_levels:
-        print(f"\n{'='*60}")
-        print(f"Testing with {num_tasks} tasks")
-        print(f"{'='*60}")
-        
-        means = []
-        stds  = []
-
-        for p in tqdm.tqdm(connectivity_levels, desc=f"Tasks={num_tasks}"):
-
-            times = []
-            print(f"\nRunning connectivity p = {p:.2f}")
-
-            for _ in tqdm.tqdm(range(trials_per_level), desc=f"Trials for p={p:.2f}", leave=False):
-
-                # Connected communication graph
-                G_comm = create_connected_communication_graph(num_agents, p)
-
-                # Random task graph with same nodes
-                G_task = create_random_task_graph(num_agents, num_tasks)
-
-                # Safety check: same nodes
-                assert set(G_comm.nodes()) == set(G_task.nodes()), "Graphs must have the same nodes!"
-
-                agents_position = create_random_positions(num_agents)
-
-                status, new_tasks, clock_time = solve_task_decomposition(
-                    task_graph=G_task,
-                    communication_graph=G_comm,
-                    communication_range=5.0,
-                    agents_position=agents_position,
-                    systems={}
-                )
-
-                times.append(clock_time)
-
-            means.append(np.mean(times))
-            stds.append(np.std(times))
-
-        results[num_tasks] = {
-            'means': means,
-            'stds': stds
-        }
-
-    return connectivity_levels, results
+    # Convert to DataFrame and Save
+    df = pd.DataFrame(all_results)
+    df.to_csv("experiment_results.csv", index=False)
+    return df
 
 # --------------------------------------------------------
 # Run and Plot
 # --------------------------------------------------------
-connectivity, results = run_experiment()
+# df = run_experiment()
 
-plt.figure(figsize=(10, 6))
+import seaborn as sns
+import matplotlib.pyplot as plt
+import pandas as pd
 
-# Plot a line for each number of tasks
-for num_tasks, data in results.items():
-    plt.errorbar(
-        connectivity, 
-        data['means'], 
-        yerr=data['stds'], 
-        marker='o', 
-        capsize=4,
-        label=f'{num_tasks} tasks'
-    )
+import pandas as pd
+import seaborn as sns
+import matplotlib.pyplot as plt
+import matplotlib.colors as colors # For LogNorm
+import numpy as np
 
-plt.xlabel("Connectivity probability p")
-plt.ylabel("Solution time (s)")
-plt.title("Task Decomposition vs Connectivity for Different Task Counts")
-plt.legend()
-plt.grid(True)
-plt.show()
+
+
+def plot_results(df):
+    # Example: Let's look at one specific Agent count (e.g., N=40)
+    # to avoid making the image too tiny
+    df_subset = df[df['num_agents'] == 30]
+
+    g = sns.FacetGrid(df_subset, col="p_comm", row="p_incon", margin_titles=True)
+    g.map_dataframe(sns.lineplot, x="p_task", y="execution_time", marker='o')
+    
+    g.set_axis_labels("Task Connectivity (p_task)", "Time (s)")
+    g.add_legend()
+    plt.subplots_adjust(top=0.9)
+    g.fig.suptitle('Sensitivity Analysis for N=40')
+    plt.show()
+
+
+def plot_dual_mesh_grids(df, n_to_plot=40):
+    # 1. Filter data
+    subset_n = df[df['num_agents'] == n_to_plot].copy()
+    if subset_n.empty:
+        print(f"No data for N={n_to_plot}")
+        return
+
+    # SWITCH: Now we find unique levels of p_incon to define our columns
+    pincon_levels = sorted(subset_n['p_incon'].unique())
+    
+    # 2. Setup Figure: 2 Rows (Mean, Std) x M Columns (p_incon)
+    fig, axes = plt.subplots(2, len(pincon_levels), 
+                             figsize=(5*len(pincon_levels), 10),
+                             squeeze=False)
+
+    # Use a color-blind friendly map
+    COLOR_MAP = "cividis"
+
+    # --- Normalizers ---
+    vmin_mean = subset_n['execution_time'].min() + 1e-6
+    vmax_mean = subset_n['execution_time'].max()
+    log_norm = colors.LogNorm(vmin=vmin_mean, vmax=vmax_mean)
+
+    # Calculate global std range for linear norm
+    std_series = df.groupby(['num_agents', 'p_comm', 'p_task', 'p_incon'])['execution_time'].std()
+    vmin_std, vmax_std = std_series.min(), std_series.max()
+    lin_norm = colors.Normalize(vmin=vmin_std, vmax=vmax_std)
+
+    for j, pi in enumerate(pincon_levels):
+        # Slice data for this specific inconsistency level
+        data_pi = subset_n[subset_n['p_incon'] == pi]
+        
+        # --- ROW 0: MEAN ---
+        ax_mean = axes[0, j]
+        # SWITCH: index is p_comm (Y), columns is p_task (X)
+        pivot_mean = data_pi.pivot_table(index='p_comm', columns='p_task', 
+                                         values='execution_time', aggfunc='mean').sort_index(ascending=False)
+        
+        sns.heatmap(pivot_mean, annot=True, fmt=".3f", cmap=COLOR_MAP, ax=ax_mean,
+                    cbar=False, norm=log_norm)
+        
+        ax_mean.set_title(f"$p_{{incon}}$: {pi}\n(Avg Time - Log Scale)")
+
+        # --- ROW 1: STD DEV ---
+        ax_std = axes[1, j]
+        # SWITCH: index is p_comm (Y), columns is p_task (X)
+        pivot_std = data_pi.pivot_table(index='p_comm', columns='p_task', 
+                                        values='execution_time', aggfunc='std').sort_index(ascending=False)
+        
+        sns.heatmap(pivot_std, annot=True, fmt=".3f", cmap=COLOR_MAP, ax=ax_std, 
+                    cbar=False, norm=lin_norm)
+        
+        ax_std.set_title(f"Standard Deviation")
+        
+        # Axis labeling
+        for ax in [ax_mean, ax_std]:
+            ax.set_ylabel("$p_{comm}$ (Y)" if j == 0 else "")
+            ax.set_xlabel("$p_{task}$ (X)" if ax == ax_std else "")
+
+    # --- 3. Add Colorbars ---
+    cbar_ax_mean = fig.add_axes([0.93, 0.55, 0.015, 0.35])
+    fig.colorbar(plt.cm.ScalarMappable(norm=log_norm, cmap=COLOR_MAP), 
+                 cax=cbar_ax_mean, label='Mean Time (s)')
+    
+    cbar_ax_std = fig.add_axes([0.93, 0.1, 0.015, 0.35])
+    fig.colorbar(plt.cm.ScalarMappable(norm=lin_norm, cmap=COLOR_MAP), 
+                 cax=cbar_ax_std, label='Std Dev (s)')
+
+    plt.subplots_adjust(top=0.88, right=0.9, hspace=0.4, wspace=0.3)
+    fig.suptitle(f'Monte Carlo Results for N={n_to_plot} Agents (Inconsistency Spanning Columns)', fontsize=18)
+    plt.show()
+
+# Run
+df = pd.read_csv("experiment_results.csv")
+plot_dual_mesh_grids(df, n_to_plot=10) # Change to your desired N

@@ -12,7 +12,9 @@ sys.path.append(repo_path)
     
 from systems import System
 from networkx import Graph,DiGraph, all_simple_paths,cycle_basis, diameter
-from graphs import Task
+from networkx.algorithms import approximation as approx
+from graphs import Task,find_detour_with_min_length
+import networkx as nx
 
 
 def get_H_and_b(box_dim):
@@ -71,7 +73,7 @@ def solve_task_decomposition(task_graph          : Graph,
     task_paths_pairs = list()
     variables_graph = DiGraph() # graph to store the optimization variables for each edge
     #################################################################################
-    diameter_comm = diameter(communication_graph)
+    # diameter_comm = diameter(communication_graph)
     for u,v in task_graph.edges():
         
 
@@ -84,18 +86,8 @@ def solve_task_decomposition(task_graph          : Graph,
             task = task_graph.edges[u,v]['task'] # there is only one task per edge in the task graph 
             u1, v1 = task.edges
             min_num_edges = np.linalg.norm(task.rel_position) / communication_range
-            paths = list(all_simple_paths(communication_graph, u1, v1,cutoff=diameter_comm))
-            if len(paths) == 0:
-                raise ValueError(f"No path found in the communication graph between {u} and {v} for task {task.ID}")
-            
-            # pick a random path which has at lkeast the minimum number of edges required to cover the task's relative position
-            valid_paths = [path for path in paths if len(path)-1 >= min_num_edges]
-            # sort the valid paths by their length and pick the shortest one (or one of the shortest ones if there are multiple)
-            valid_paths.sort(key=lambda p: len(p))
-            if len(valid_paths) == 0:
-                raise ValueError(f"No valid path found in the communication graph between {u} and {v} for task {task.ID} that can cover the task's relative position with the given communication range")
-            path = valid_paths[0] # pick the shortest path
-            path_edges = [ [path[i], path[i+1]] for i in range(len(path)-1) ]
+            path          = find_detour_with_min_length(communication_graph, u1, v1, min_num_edges)
+            path_edges    = [ [path[i], path[i+1]] for i in range(len(path)-1) ]
             task_paths_pairs.append((task, path_edges))
             
             # add variables over the new path edges
@@ -107,7 +99,6 @@ def solve_task_decomposition(task_graph          : Graph,
         else :
             task = task_graph.edges[u,v]['task'] # there is only one task per edge in the task graph 
             u1, v1 = task.edges
-            print([[u1, v1]])
             task_paths_pairs.append((task, [[u1, v1]])) # if there is a direct edge, the path is just the edge itself
             if not variables_graph.has_edge(u1, v1) and not variables_graph.has_edge(v1, u1):
                 e_var     = cp.Variable((2,))
@@ -118,6 +109,7 @@ def solve_task_decomposition(task_graph          : Graph,
     # define optimization 
     #################################################################################
     constraints = []
+    slack_vars  = []
     for task, path in task_paths_pairs:
        
         e_sum       = 0.
@@ -144,14 +136,13 @@ def solve_task_decomposition(task_graph          : Graph,
         # containment constraint
         for vertex in vertices_list:
             vv = e_sum + alpha_sum * vertex
-            print(type(H), type(e_rel), type(vv), type(b))
-            print(path)
-            constraints.append(H @ (e_rel- vv) <= b * task.size )
+            slack_var = cp.Variable(nonneg=True)
+            slack_vars.append(slack_var)
+            constraints.append(H @ (e_rel- vv) <= b * task.size + slack_var)
 
     G_und = variables_graph.to_undirected()
 
     basis_cycles = cycle_basis(G_und)
-    print(f"Found {len(basis_cycles)} basis cycles in the undirected graph of variables.")
     for cycle in basis_cycles:
         
         cycle_sum = 0.
@@ -159,7 +150,6 @@ def solve_task_decomposition(task_graph          : Graph,
         
         # close cycle
         cycle_closed = cycle + [cycle[0]]
-        print(f"Processing cycle: {cycle_closed}")
         
         # edges along cycle
         for i in range(len(cycle)):
@@ -168,17 +158,18 @@ def solve_task_decomposition(task_graph          : Graph,
             
             if variables_graph.has_edge(u, v):
                 # same orientation
-                print("same orientation")
                 cycle_sum += variables_graph.edges[u, v]['e_var']
                 cycle_scale_sum += variables_graph.edges[u, v]['scale_var']
             else :
                 # reverse orientation
-                print("reverse")
                 cycle_sum -= variables_graph.edges[v, u]['e_var']
                 cycle_scale_sum += variables_graph.edges[v, u]['scale_var']
-        
+
+        slack_var = cp.Variable(nonneg=True)
+        slack_vars.append(slack_var)
+
         constraints += [
-            -H @ cycle_sum <= 2 * cycle_scale_sum / np.sqrt(2) * b
+            -H @ cycle_sum <= 2 * cycle_scale_sum / np.sqrt(2) * b + slack_var
         ]
 
     # define cost
@@ -195,7 +186,11 @@ def solve_task_decomposition(task_graph          : Graph,
         e_ij = xj - xi
         W_mat = np.eye(2) # TODO: implement weighting matrix based on the systems of the agents
         cost += C_norm * cp.quad_form(e_var - e_ij, W_mat) + epsilon * -scale_var 
-
+    
+    # add slack cost
+    C_slack = 1e5
+    slack_cost = sum(slack_vars)
+    cost += C_slack * slack_cost
 
     prob = cp.Problem(cp.Minimize(cost), constraints)
     prob.solve(solver=cp.MOSEK, verbose=False)
