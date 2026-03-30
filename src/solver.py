@@ -10,7 +10,7 @@ from time import perf_counter
 repo_path = os.path.abspath(os.path.join(os.path.dirname(__file__)))
 sys.path.append(repo_path)
     
-from systems import System
+from systems import System,Unicycle, controllability_gramian
 from networkx import Graph,DiGraph, all_simple_paths,cycle_basis, diameter
 from networkx.algorithms import approximation as approx
 from graphs import Task,find_detour_with_min_length
@@ -62,8 +62,7 @@ def vertices(dim):
 def solve_task_decomposition(task_graph          : Graph, 
                              communication_graph : Graph, 
                              communication_range : float,
-                             agents_position     : dict[int, np.ndarray], 
-                             systems             : dict[int, System]) -> bool:
+                             agents_position     : dict[int, np.ndarray]) -> bool:
     
     start = perf_counter()
     # Create a list with a unique index of all agents that are used
@@ -74,22 +73,30 @@ def solve_task_decomposition(task_graph          : Graph,
     variables_graph = DiGraph() # graph to store the optimization variables for each edge
     #################################################################################
     # diameter_comm = diameter(communication_graph)
+    inconsistent_counter = 0
+    inconsistent_paths_lengths = []
     for u,v in task_graph.edges():
         
 
         if u == v:
             continue # skip self edges for now, can be handled separately if needed
 
-        if not communication_graph.has_edge(u,v):
+        task = task_graph.edges[u,v]['task'] # there is only one task per edge in the task graph 
+        rel_pos = task.rel_position
+        
+        if not communication_graph.has_edge(u,v) or np.linalg.norm(rel_pos) > communication_range:
             # find a path in the communication graph
+            inconsistent_counter += 1
 
-            task = task_graph.edges[u,v]['task'] # there is only one task per edge in the task graph 
             u1, v1 = task.edges
             min_num_edges = np.linalg.norm(task.rel_position) / communication_range
             path          = find_detour_with_min_length(communication_graph, u1, v1, min_num_edges)
             path_edges    = [ [path[i], path[i+1]] for i in range(len(path)-1) ]
             task_paths_pairs.append((task, path_edges))
-            
+
+            # Store the lengths of inconsistent paths
+            inconsistent_paths_lengths.append(len(path_edges))
+
             # add variables over the new path edges
             for u,v in path_edges:
                 if not variables_graph.has_edge(u,v) and not variables_graph.has_edge(v,u):
@@ -104,7 +111,10 @@ def solve_task_decomposition(task_graph          : Graph,
                 e_var     = cp.Variable((2,))
                 scale_var = cp.Variable(nonneg=True)
                 variables_graph.add_edge(u1, v1, e_var=e_var, scale_var=scale_var)
-   
+
+    average_inconsistent_length = np.mean(inconsistent_paths_lengths) if inconsistent_paths_lengths else 0
+    print("Found number of inconsistent tasks:", inconsistent_counter)
+    print("average length of inconsistent paths:", average_inconsistent_length)
     #################################################################################
     # define optimization 
     #################################################################################
@@ -143,6 +153,7 @@ def solve_task_decomposition(task_graph          : Graph,
     G_und = variables_graph.to_undirected()
 
     basis_cycles = cycle_basis(G_und)
+    print("number of cycles:", len(basis_cycles))
     for cycle in basis_cycles:
         
         cycle_sum = 0.
@@ -173,9 +184,10 @@ def solve_task_decomposition(task_graph          : Graph,
         ]
 
     # define cost
-    cost = 0.
-    C_norm = 0.1
+    cost    = 0.
+    C_norm  = 0.1
     epsilon = 100.
+    unicycle = Unicycle(look_ahead=1.0)
     for edge in variables_graph.edges():
         i,j = edge
         e_var         = variables_graph.edges[i,j]['e_var']
@@ -183,9 +195,20 @@ def solve_task_decomposition(task_graph          : Graph,
 
         xi = agents_position[i]
         xj = agents_position[j]
-        e_ij = xj - xi
-        W_mat = np.eye(2) # TODO: implement weighting matrix based on the systems of the agents
-        cost += C_norm * cp.quad_form(e_var - e_ij, W_mat) + epsilon * -scale_var 
+        u_i = np.zeros(2) + np.random.randn(2) * 0.01
+        u_j = np.zeros(2) + np.random.randn(2) * 0.01
+        A_i,B_i = unicycle.get_linearized_matrices(xi, u_i)
+        A_j,B_j = unicycle.get_linearized_matrices(xj, u_j)
+
+        A_ij = A_j - A_i
+        B_ij = B_j - B_i
+        
+        lam = 1e-3
+        W = controllability_gramian(A_ij, B_ij, T=50) + np.eye(3) * lam
+        W_inv = np.linalg.inv(W)[:2,:2] # only consider the position part of the gramian for the cost
+        e_ij  = (xj - xi)[:2]
+
+        cost += C_norm * cp.quad_form(e_var - e_ij, W_inv) + epsilon * -scale_var 
     
     # add slack cost
     C_slack = 1e5
@@ -196,8 +219,10 @@ def solve_task_decomposition(task_graph          : Graph,
     prob.solve(solver=cp.MOSEK, verbose=False)
     end_time = perf_counter()
     clock_time = end_time - start
-    print(f"Optimization solved in { clock_time:.4f} seconds with status {prob.status}")
-    
+    print(f"Full decomposition solved in { clock_time:.4f} seconds with status {prob.status}")
+    print("Optimization took {:.4f} seconds".format(prob.solver_stats.solve_time))
+    print("Problem formulation and graph construction took {:.4f} seconds".format(clock_time - prob.solver_stats.solve_time))
+
     if prob.status != cp.OPTIMAL:
 
         return prob.status, [], clock_time
@@ -235,4 +260,4 @@ def solve_task_decomposition(task_graph          : Graph,
             added_edges.append((u,v))
 
 
-    return prob.status, new_tasks, clock_time
+    return prob.status, new_tasks, clock_time, len(basis_cycles), average_inconsistent_length

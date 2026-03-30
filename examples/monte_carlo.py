@@ -19,8 +19,8 @@ from src.solver import solve_task_decomposition
 # --------------------------------------------------------
 # Random agent positions
 # --------------------------------------------------------
-def create_random_positions(num_agents):
-    return {i: np.random.uniform(0, 10, size=2) for i in range(num_agents)}
+def create_random_states(num_agents):
+    return {i: np.random.uniform(0, 10, size=3) for i in range(num_agents)}
 
 # --------------------------------------------------------
 # Monte-Carlo Benchmark
@@ -31,11 +31,11 @@ import numpy as np
 
 def run_experiment():
     # --- Configuration ---
-    trials_per_level = 20
+    trials_per_level = 40
     num_agents_list  = [10, 30, 50]
     p_task_list      = np.linspace(0.1, 0.9, 3)
     p_comm_list      = np.linspace(0.1, 0.9, 3)
-    p_incon_list     = np.linspace(0.1, 0.5, 3)
+    p_incon_list     = np.linspace(0.4, 0.8, 3)
     comm_range       = 1.0
 
     # We use a list of dicts for O(1) appending, then convert to DataFrame
@@ -65,15 +65,14 @@ def run_experiment():
                             communication_radius=comm_range
                         )
 
-                        agents_position = create_random_positions(N)
+                        agents_position = create_random_states(N)
 
                         # --- Simulation ---
-                        status, new_tasks, clock_time = solve_task_decomposition(
+                        status, new_tasks, clock_time, num_cycles, average_inconsistent_length = solve_task_decomposition(
                             task_graph=G_task,
                             communication_graph=G_comm,
                             communication_range=5.0, # Note: check if this should be comm_range
                             agents_position=agents_position,
-                            systems={}
                         )
 
                         # --- Data Storage ---
@@ -84,7 +83,9 @@ def run_experiment():
                             "p_incon": p_inc,
                             "trial": trial,
                             "execution_time": clock_time,
-                            "status": status
+                            "status": status,
+                            "num_cycles": num_cycles,
+                            "average_inconsistent_length": average_inconsistent_length
                         })
                         pbar.update(1)
 
@@ -92,13 +93,14 @@ def run_experiment():
     
     # Convert to DataFrame and Save
     df = pd.DataFrame(all_results)
-    df.to_csv("experiment_results.csv", index=False)
+    time_to_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+    df.to_csv(f"experiment_results_{time_to_str}.csv", index=False)
     return df
 
 # --------------------------------------------------------
 # Run and Plot
 # --------------------------------------------------------
-# df = run_experiment()
+df = run_experiment()
 
 import seaborn as sns
 import matplotlib.pyplot as plt
@@ -126,79 +128,66 @@ def plot_results(df):
     g.fig.suptitle('Sensitivity Analysis for N=40')
     plt.show()
 
+def plot_dual_mesh_grids(df, n_to_plot=50):
+    # --- GLOBAL FONT SETTINGS ---
+    plt.rcParams.update({'font.size': 14}) 
+    LABEL_SIZE = 24
+    TITLE_SIZE = 18
+    ANNOT_SIZE = 18 # Adjust based on how it looks in your PDF
 
-def plot_dual_mesh_grids(df, n_to_plot=40):
-    # 1. Filter data
     subset_n = df[df['num_agents'] == n_to_plot].copy()
-    if subset_n.empty:
-        print(f"No data for N={n_to_plot}")
-        return
-
-    # SWITCH: Now we find unique levels of p_incon to define our columns
     pincon_levels = sorted(subset_n['p_incon'].unique())
     
-    # 2. Setup Figure: 2 Rows (Mean, Std) x M Columns (p_incon)
-    fig, axes = plt.subplots(2, len(pincon_levels), 
-                             figsize=(5*len(pincon_levels), 10),
+    # Increase figure height slightly to give labels room
+    fig, axes = plt.subplots(1, len(pincon_levels), 
+                             figsize=(6 * len(pincon_levels), 7), 
                              squeeze=False)
 
-    # Use a color-blind friendly map
-    COLOR_MAP = "cividis"
-
-    # --- Normalizers ---
-    vmin_mean = subset_n['execution_time'].min() + 1e-6
-    vmax_mean = subset_n['execution_time'].max()
-    log_norm = colors.LogNorm(vmin=vmin_mean, vmax=vmax_mean)
-
-    # Calculate global std range for linear norm
-    std_series = df.groupby(['num_agents', 'p_comm', 'p_task', 'p_incon'])['execution_time'].std()
-    vmin_std, vmax_std = std_series.min(), std_series.max()
-    lin_norm = colors.Normalize(vmin=vmin_std, vmax=vmax_std)
+    COLOR_MAP = "plasma"
+    log_norm = colors.LogNorm(vmin=subset_n['execution_time'].min()+1e-6, 
+                              vmax=subset_n['execution_time'].max())
 
     for j, pi in enumerate(pincon_levels):
-        # Slice data for this specific inconsistency level
         data_pi = subset_n[subset_n['p_incon'] == pi]
-        
-        # --- ROW 0: MEAN ---
-        ax_mean = axes[0, j]
-        # SWITCH: index is p_comm (Y), columns is p_task (X)
+        ax = axes[0, j]
+
         pivot_mean = data_pi.pivot_table(index='p_comm', columns='p_task', 
                                          values='execution_time', aggfunc='mean').sort_index(ascending=False)
-        
-        sns.heatmap(pivot_mean, annot=True, fmt=".3f", cmap=COLOR_MAP, ax=ax_mean,
-                    cbar=False, norm=log_norm)
-        
-        ax_mean.set_title(f"$p_{{incon}}$: {pi}\n(Avg Time - Log Scale)")
-
-        # --- ROW 1: STD DEV ---
-        ax_std = axes[1, j]
-        # SWITCH: index is p_comm (Y), columns is p_task (X)
         pivot_std = data_pi.pivot_table(index='p_comm', columns='p_task', 
                                         values='execution_time', aggfunc='std').sort_index(ascending=False)
-        
-        sns.heatmap(pivot_std, annot=True, fmt=".3f", cmap=COLOR_MAP, ax=ax_std, 
-                    cbar=False, norm=lin_norm)
-        
-        ax_std.set_title(f"Standard Deviation")
-        
-        # Axis labeling
-        for ax in [ax_mean, ax_std]:
-            ax.set_ylabel("$p_{comm}$ (Y)" if j == 0 else "")
-            ax.set_xlabel("$p_{task}$ (X)" if ax == ax_std else "")
 
-    # --- 3. Add Colorbars ---
-    cbar_ax_mean = fig.add_axes([0.93, 0.55, 0.015, 0.35])
-    fig.colorbar(plt.cm.ScalarMappable(norm=log_norm, cmap=COLOR_MAP), 
-                 cax=cbar_ax_mean, label='Mean Time (s)')
+        annot_labels = np.array([[f"{m:.2f}\n±{s:.2f}" for m, s in zip(row_m, row_s)] 
+                                 for row_m, row_s in zip(pivot_mean.values, pivot_std.values)])
+        
+        sns.heatmap(pivot_mean, 
+                    annot=annot_labels, 
+                    fmt="", 
+                    cmap=COLOR_MAP, 
+                    ax=ax,
+                    cbar=False, 
+                    norm=log_norm,
+                    annot_kws={"size": ANNOT_SIZE, "weight": "bold"})
+        
+        # --- FIXED SECTION ---
+        ax.set_title(f"%$_{{inconsistency}}$: {pi}", fontsize=LABEL_SIZE, pad=15)
+        ax.set_xlabel("%$_{task}$"                 , fontsize=LABEL_SIZE)
+        ax.set_ylabel("%$_{comm}$"                 , fontsize=LABEL_SIZE)
+        
+        # Corrected keyword here: labelsize
+        ax.tick_params(axis='both', which='major', labelsize=12)
+
+    # Manual layout adjustment to make room for the colorbar on the right
+    plt.subplots_adjust(right=0.90, top=0.85, bottom=0.15, wspace=0.3)
     
-    cbar_ax_std = fig.add_axes([0.93, 0.1, 0.015, 0.35])
-    fig.colorbar(plt.cm.ScalarMappable(norm=lin_norm, cmap=COLOR_MAP), 
-                 cax=cbar_ax_std, label='Std Dev (s)')
+    # Colorbar
+    cbar_ax = fig.add_axes([0.92, 0.2, 0.02, 0.6])
+    cb = fig.colorbar(plt.cm.ScalarMappable(norm=log_norm, cmap=COLOR_MAP), cax=cbar_ax)
+    cb.set_label('Mean Time (s)', size=LABEL_SIZE)
+    cb.ax.tick_params(labelsize=12)
 
-    plt.subplots_adjust(top=0.88, right=0.9, hspace=0.4, wspace=0.3)
-    fig.suptitle(f'Monte Carlo Results for N={n_to_plot} Agents (Inconsistency Spanning Columns)', fontsize=18)
+    fig.suptitle(f'Monte Carlo Results (Mean $\pm$ Std) for N={n_to_plot}', fontsize=20, y=0.98)
     plt.show()
 
 # Run
 df = pd.read_csv("experiment_results.csv")
-plot_dual_mesh_grids(df, n_to_plot=10) # Change to your desired N
+plot_dual_mesh_grids(df, n_to_plot=50) # Change to your desired N

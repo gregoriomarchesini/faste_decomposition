@@ -73,8 +73,13 @@ def create_task_graph(communication_graph, p_task, p_inconsistent, communication
     n_total_tasks = int(total_possible * p_task)
     
     # 3. Determine how many are inconsistent
-    n_inconsistent = int(n_total_tasks * p_inconsistent)
-    n_consistent = n_total_tasks - n_inconsistent
+    n_inconsistent = int(n_total_tasks * p_inconsistent)  # at least one  
+    n_consistent   = min(n_total_tasks - n_inconsistent,len(comm_edges)) # at least one, but we can't have more consistent tasks than comm edges
+
+    print("Number of tasks : ", n_total_tasks)
+    print("Number of consistent tasks : ", n_consistent)
+    print("Number of inconsistent tasks : ", n_inconsistent)
+    print("Number of communication edges : ", len(comm_edges))
 
     # --- Helper to add tasks safely ---
     def add_task_to_graph(u, v, is_consistent):
@@ -83,15 +88,7 @@ def create_task_graph(communication_graph, p_task, p_inconsistent, communication
             rel_pos = np.random.uniform(-communication_radius/np.sqrt(2), 
                                         communication_radius/np.sqrt(2), size=dimension).tolist()
         else:
-            # Inconsistent: Could be Comm edge + bad pos OR Non-Comm edge + good pos
-            # We'll split the logic 50/50 for variety
-            if (u, v) in communication_graph.edges() or (v, u) in communication_graph.edges():
-                # Comm edge exists, so make position WRONG
-                rel_pos = np.random.uniform(2*communication_radius, 4*communication_radius, size=dimension).tolist()
-            else:
-                # Comm edge doesn't exist, so position can be "correct" but unreachable
-                rel_pos = np.random.uniform(-communication_radius/np.sqrt(2), 
-                                            communication_radius/np.sqrt(2), size=dimension).tolist()
+            rel_pos = np.random.uniform(-1, 1, size=dimension)*communication_radius
 
         task = Task(timespan=[0, 10], edges=[u, v], rel_position=rel_pos, 
                     size=np.random.uniform(0.1, 1.0), period_num=1, operator="always")
@@ -100,7 +97,6 @@ def create_task_graph(communication_graph, p_task, p_inconsistent, communication
     # --- Allocation Logic ---
     # Populate Consistent Tasks (must come from comm_edges)
     for _ in range(n_consistent):
-        if comm_edges:
             u, v = comm_edges.pop()
             add_task_to_graph(u, v, is_consistent=True)
 
