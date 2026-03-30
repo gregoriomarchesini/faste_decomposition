@@ -94,13 +94,14 @@ def run_experiment():
     # Convert to DataFrame and Save
     df = pd.DataFrame(all_results)
     time_to_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-    df.to_csv(f"experiment_results_{time_to_str}.csv", index=False)
-    return df
+    file_name = f"experiment_results_{time_to_str}.csv"
+    df.to_csv(file_name, index=False)
+    return df, file_name
 
 # --------------------------------------------------------
 # Run and Plot
 # --------------------------------------------------------
-df = run_experiment()
+df, file_name = run_experiment()
 
 import seaborn as sns
 import matplotlib.pyplot as plt
@@ -189,5 +190,4 @@ def plot_dual_mesh_grids(df, n_to_plot=50):
     plt.show()
 
 # Run
-df = pd.read_csv("experiment_results.csv")
 plot_dual_mesh_grids(df, n_to_plot=50) # Change to your desired N
