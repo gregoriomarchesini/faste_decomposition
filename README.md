@@ -49,7 +49,7 @@ This script will:
 #### Output
 
 - **CSV Results**: Detailed metrics including solver runtime, optimization status, and cycle information
-- **Visualizations**: Heatmaps and sensitivity analysis plots showing performance across parameter ranges
+- **Visualizations**: Heatmaps plots showing performance across parameter ranges
 
 ## Project Structure
 
